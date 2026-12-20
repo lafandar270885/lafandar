@@ -1,0 +1,50 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isOwner() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/admin/owner)
+        && get(/databases/$(database)/documents/admin/owner).data.uid == request.auth.uid;
+    }
+
+    // The first Google account that signs in to the dashboard becomes the owner. Nobody can change it afterwards.
+    match /admin/owner {
+      allow read: if signedIn() && (resource == null || resource.data.uid == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'at'])
+        && request.resource.data.uid == request.auth.uid;
+    }
+
+    // Shop catalogue: everyone can read, only the owner can change.
+    match /tees/{id}       { allow read: if true; allow write: if isOwner(); }
+    match /categories/{id} { allow read: if true; allow write: if isOwner(); }
+    match /coupons/{id}    { allow read: if true; allow write: if isOwner(); }
+    match /settings/{id}   { allow read: if true; allow write: if isOwner(); }
+    match /reviews/{id}    { allow read: if true; allow write: if isOwner(); }
+
+    // Orders: a shopper's page saves the order once when they tap Send on WhatsApp. Only the owner can read them.
+    match /orders/{ref} {
+      allow create: if ref.matches('LF-[A-Z0-9]{4,12}')
+        && request.resource.data.keys().hasOnly(['xj', 'cust', 'sid', 'at'])
+        && request.resource.data.xj is string && request.resource.data.xj.size() < 20001
+        && request.resource.data.cust is map
+        && request.resource.data.at is number;
+      allow read, update, delete: if isOwner();
+    }
+
+    // Visits: each browser session writes its own record. Only that session knows its key k,
+    // so nobody else can change it. Only the owner can read them.
+    match /visits/{sid} {
+      function okVisit() {
+        return request.resource.data.keys().hasOnly(['k','vid','t0','t1','dur','src','first','dev','v','rf','land','lang','w','who','ev','n','last','adds','co','ord'])
+          && request.resource.data.k is string && request.resource.data.k.size() >= 16
+          && request.resource.data.ev is list && request.resource.data.ev.size() <= 80;
+      }
+      allow create: if okVisit();
+      allow update: if okVisit() && request.resource.data.k == resource.data.k;
+      allow read, delete: if isOwner();
+    }
+  }
+}
